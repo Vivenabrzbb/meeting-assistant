@@ -2,8 +2,8 @@ import asyncio
 import unittest
 
 from src.adapters.base import EchoAdapter
-from src.joinly_bot import (BobbyJoinlyBot, FastMCPTransport,
-                            make_fastmcp_client, parse_transcript,
+from src.joinly_bot import (BobbyJoinlyBot, McpHttpTransport,
+                            _parse_mcp_body, parse_transcript,
                             validate_meet_url)
 
 MEET = "https://meet.google.com/abc-defg-hij"
@@ -199,19 +199,21 @@ class TestSnapshot(unittest.TestCase):
         self.assertIn("could not take a screen snapshot", speaks[-1])
 
 
-class TestFastMCPClientCompat(unittest.TestCase):
-    def test_v4_client_pinned_legacy_no_trailing_slash(self):
-        seen = {}
-        class V4:
-            def __init__(self, url, mode=None):
-                seen.update(url=url, mode=mode)
-        make_fastmcp_client(V4, FastMCPTransport("http://127.0.0.1:8000/mcp/").url)
-        self.assertEqual(seen, {"url": "http://127.0.0.1:8000/mcp", "mode": "legacy"})
-
-    def test_v2_client_without_mode_arg(self):
-        seen = {}
-        class V2:
-            def __init__(self, url):
-                seen["url"] = url
-        make_fastmcp_client(V2, "http://127.0.0.1:8000/mcp")
-        self.assertEqual(seen["url"], "http://127.0.0.1:8000/mcp")
+class TestMcpHttpTransport(unittest.TestCase):
+    def test_canonical_url_no_trailing_slash(self):
+        self.assertEqual(McpHttpTransport("http://127.0.0.1:8000/mcp/").url,
+                         "http://127.0.0.1:8000/mcp")
+    def test_localhost_only(self):
+        with self.assertRaises(ValueError):
+            McpHttpTransport("http://example.com:8000/mcp")
+    def test_parse_sse_body_picks_matching_id(self):
+        body = ('data: {"jsonrpc":"2.0","id":1,"result":{}}\n\n'
+                'data: {"jsonrpc":"2.0","id":2,"result":{"ok":true}}\n\n')
+        self.assertEqual(_parse_mcp_body(body, 2)["result"], {"ok": True})
+    def test_parse_json_body(self):
+        self.assertEqual(_parse_mcp_body('{"jsonrpc":"2.0","id":1,"result":5}', 1)["result"], 5)
+    def test_no_fastmcp_import_needed(self):
+        import src.joinly_bot as jb
+        src_text = open(jb.__file__).read()
+        self.assertNotIn("from fastmcp", src_text)
+        self.assertNotIn("import fastmcp", src_text)

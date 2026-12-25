@@ -48,8 +48,8 @@ async def _run(args, url):
     # Same transport as Meet: legacy handshake + canonical /mcp
     # path. Direct fastmcp Client here caused the live SSE
     # ConnectionClosedError with a FastMCP 4 client (25 Dec 2026).
-    from src.joinly_bot import FastMCPTransport
-    async with FastMCPTransport(args.mcp_url) as transport:
+    from src.joinly_bot import McpHttpTransport
+    async with McpHttpTransport(args.mcp_url) as transport:
         async def call(name, arguments):
             return await transport.call_tool(name, arguments)
         join_args = {"meeting_url": url, "participant_name": BOT_NAME}
@@ -105,7 +105,7 @@ def main(argv=None):
         pass
     except Exception as exc:
         print(f"Could not connect to joinly: {type(exc).__name__}: {exc}")
-        print("Check: container running, then pip install -r requirements-joinly.txt")
+        print("Check: joinly-bobby container running (docker ps). No pip install needed.")
         print("Then paste this line plus: docker logs --tail 80 joinly-bobby")
         return 1
     print("Bobby has left.")

@@ -9,7 +9,7 @@ import json
 import sys
 
 from src.adapters.base import AnthropicAdapter, EchoAdapter, OpenAIAdapter
-from src.joinly_bot import ANNOUNCEMENT, BOT_NAME, BobbyJoinlyBot, FastMCPTransport, validate_meet_url
+from src.joinly_bot import ANNOUNCEMENT, BOT_NAME, BobbyJoinlyBot, McpHttpTransport, validate_meet_url
 
 BRAINS = {"echo": EchoAdapter, "openai": OpenAIAdapter, "anthropic": AnthropicAdapter}
 
@@ -45,7 +45,7 @@ def main(argv=None):
         p.error("Refusing to join without --host-approved (your own meeting only)")
 
     async def _run():
-        async with FastMCPTransport(args.mcp_url) as transport:
+        async with McpHttpTransport(args.mcp_url) as transport:
             bot = BobbyJoinlyBot(
                 transport=transport,
                 adapter=BRAINS[args.brain](),

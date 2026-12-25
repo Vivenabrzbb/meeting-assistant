@@ -15,6 +15,8 @@ from __future__ import annotations
 import asyncio
 import json
 import re
+import urllib.error
+import urllib.request
 from dataclasses import dataclass, field
 from typing import Any, Protocol
 from urllib.parse import urlparse
@@ -45,67 +47,146 @@ class Transport(Protocol):
     async def call_tool(self, name: str, arguments: dict[str, Any]) -> Any: ...
 
 
-def make_fastmcp_client(client_cls, url):
-    """Client pinned to the legacy handshake joinly speaks.
-
-    joinly's server is FastMCP 2.x (handshake era). FastMCP 4
-    clients default to mode="auto" and probe server/discover
-    first; against the older joinly server that probe closes the
-    SSE stream (ConnectionClosedError: SSE stream ended without
-    a response, seen live 25 Dec 2026) before join_meeting.
-    mode="legacy" skips the probe. FastMCP 2.x clients have no
-    mode argument, so fall back to the plain constructor.
-    """
+def _parse_mcp_body(body: str, want_id):
+    """Return JSON-RPC message for want_id from JSON or SSE body."""
+    body = body.strip()
+    if not body:
+        return None
     try:
-        return client_cls(url, mode="legacy")
-    except TypeError:
-        return client_cls(url)
+        return json.loads(body)
+    except ValueError:
+        pass
+    found = None
+    for line in body.splitlines():
+        line = line.strip()
+        if line.startswith("data:"):
+            try:
+                msg = json.loads(line[5:].strip())
+            except ValueError:
+                continue
+            if msg.get("id") == want_id:
+                found = msg
+    return found
 
 
-class FastMCPTransport:
-    """Thin wrapper over fastmcp's Client (optional dependency).
+class McpHttpTransport:
+    """MCP streamable-HTTP client using only the standard library.
 
-    Install with: pip install -r requirements-joinly.txt
-    The joinly MCP server has NO authentication: keep it bound to
-    127.0.0.1 only, never expose it to a network.
+    No fastmcp package needed on the laptop. Live 25 Dec 2026:
+    FastMCP 4 client broke against joinly's FastMCP 2 server, then
+    the downgraded FastMCP 2.14.7 failed to import on Windows
+    Python 3.13 and our code hid the real error behind
+    "fastmcp not installed". Stdlib HTTP removes that whole class
+    of failure: initialize -> notifications/initialized ->
+    tools/call, session id from the mcp-session-id header.
+    The joinly MCP server has NO authentication: localhost only.
     """
 
     def __init__(self, url: str = "http://127.0.0.1:8000/mcp"):
         host = urlparse(url).hostname
         if host not in {"127.0.0.1", "localhost", "::1"}:
             raise ValueError("joinly MCP URL must be localhost (server has no auth)")
-        # Canonical path: /mcp/ 307-redirects to /mcp and can drop
-        # the MCP session on older joinly/FastMCP servers.
         self.url = url.rstrip("/")
-        self._client = None
+        self._session_id = None
+        self._next_id = 0
+
+    def _post(self, payload, timeout):
+        headers = {
+            "Content-Type": "application/json",
+            "Accept": "application/json, text/event-stream",
+        }
+        if self._session_id:
+            headers["mcp-session-id"] = self._session_id
+        req = urllib.request.Request(
+            self.url, data=json.dumps(payload).encode(),
+            headers=headers, method="POST")
+        try:
+            # Localhost only: never route through a proxy env.
+            opener = urllib.request.build_opener(
+                urllib.request.ProxyHandler({}))
+            with opener.open(req, timeout=timeout) as resp:
+                sid = resp.headers.get("mcp-session-id")
+                if sid:
+                    self._session_id = sid
+                return resp.read().decode("utf-8", "replace")
+        except urllib.error.HTTPError as exc:
+            detail = exc.read().decode("utf-8", "replace")[:500]
+            raise RuntimeError(
+                f"joinly MCP HTTP {exc.code}: {detail}") from exc
+        except urllib.error.URLError as exc:
+            raise RuntimeError(
+                f"cannot reach joinly at {self.url} ({exc.reason}); "
+                "is the joinly-bobby container running?") from exc
+
+    async def _rpc(self, method, params, timeout=30):
+        self._next_id += 1
+        rid = self._next_id
+        body = await asyncio.to_thread(self._post, {
+            "jsonrpc": "2.0", "id": rid, "method": method,
+            "params": params}, timeout)
+        msg = _parse_mcp_body(body, rid)
+        if msg is None:
+            raise RuntimeError(f"joinly MCP empty reply to {method}")
+        if "error" in msg:
+            raise RuntimeError(f"joinly MCP {method} error: {msg['error']}")
+        return msg.get("result")
 
     async def __aenter__(self):
-        try:
-            from fastmcp import Client
-        except ImportError as exc:
-            raise RuntimeError(
-                "fastmcp not installed. Run: pip install -r requirements-joinly.txt"
-            ) from exc
-        self._client = make_fastmcp_client(Client, self.url)
-        await self._client.__aenter__()
+        await self._rpc("initialize", {
+            "protocolVersion": "2025-03-26",
+            "capabilities": {},
+            "clientInfo": {"name": "bobby-meeting-assistant",
+                           "version": "1.0"},
+        })
+        await asyncio.to_thread(self._post, {
+            "jsonrpc": "2.0", "method": "notifications/initialized",
+            "params": {}}, 30)
         return self
 
     async def __aexit__(self, *exc):
-        if self._client is not None:
-            await self._client.__aexit__(*exc)
+        if self._session_id:
+            def _delete():
+                req = urllib.request.Request(
+                    self.url, method="DELETE",
+                    headers={"mcp-session-id": self._session_id})
+                try:
+                    urllib.request.build_opener(
+                        urllib.request.ProxyHandler({})
+                    ).open(req, timeout=5).read()
+                except Exception:
+                    pass
+            await asyncio.to_thread(_delete)
+            self._session_id = None
 
     async def call_tool(self, name: str, arguments: dict[str, Any]) -> Any:
-        result = await self._client.call_tool(name, arguments)
-        # fastmcp returns content blocks; normalise to text/JSON when possible.
-        data = getattr(result, "data", None)
-        if data is not None:
-            return data
-        texts = [getattr(b, "text", "") for b in getattr(result, "content", []) or []]
+        # join_meeting can wait in the waiting room: long timeout.
+        result = await self._rpc(
+            "tools/call", {"name": name, "arguments": arguments},
+            timeout=600)
+        if not isinstance(result, dict):
+            return result
+        if result.get("isError"):
+            texts = [b.get("text", "") for b in result.get("content", [])
+                     if isinstance(b, dict)]
+            raise RuntimeError(f"joinly tool {name} failed: "
+                               + " ".join(t for t in texts if t))
+        if result.get("structuredContent") is not None:
+            return result["structuredContent"]
+        texts = [b.get("text", "") for b in result.get("content", [])
+                 if isinstance(b, dict) and b.get("type") == "text"]
+        images = [b for b in result.get("content", [])
+                  if isinstance(b, dict) and b.get("type") == "image"]
+        if images and not texts:
+            return {"content": images}
         joined = "\n".join(t for t in texts if t)
         try:
             return json.loads(joined)
         except (ValueError, TypeError):
             return joined
+
+
+# Backwards-compatible name; no fastmcp package is used any more.
+FastMCPTransport = McpHttpTransport
 
 
 def parse_transcript(payload: Any) -> list[dict[str, str]]:
