@@ -16,7 +16,9 @@ $job = Start-Job { docker exec joinly-bobby sh /tmp/signin.sh }
 Start-Sleep -Seconds 6
 Start-Process "http://127.0.0.1:6080/vnc.html"
 Read-Host "Press Enter AFTER sign-in complete"
-docker exec joinly-bobby sh -c "pkill -f 'user-data-dir=/profile' || true"
+# pkill is not installed in the joinly container (procps missing), so
+# stop the sign-in Chromium by scanning /proc instead. No extra package.
+docker exec joinly-bobby sh -c 'for d in /proc/[0-9]*; do if grep -qa "user-data-dir=/profile" "$d/cmdline" 2>/dev/null; then kill "${d#/proc/}" 2>/dev/null || true; fi; done; true'
 Start-Sleep -Seconds 3
 docker restart joinly-bobby
 Start-Sleep -Seconds 8
