@@ -1,0 +1,13 @@
+Bobby voice test — git pull only, no zip
+
+cd C:\Users\vishn\Downloads\meeting-assistant\meeting-assistant-prototype
+git pull
+
+Fresh Meet, host Open, stay in call. Bobby container joinly-bobby running (v5 signed in).
+
+python -m src.run_meet https://meet.google.com/cvr-jnhu-dro --host-approved --transcription-approved --brain echo --voice-test
+
+Admit Bobby. Talk normally, no wake word: "hello Bobby can you hear me"
+Watch PowerShell: [bobby-voice] heard ... then speak_text ...
+Bobby should voice-reply in Meet. Say "Bobby leave" to end.
+If heard line missing, paste PowerShell + docker logs --tail 80 joinly-bobby

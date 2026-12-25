@@ -1,0 +1,211 @@
+"""Google Meet join layer via the MIT-licensed joinly MCP server.
+
+joinly runs the browser bot, Whisper STT and Kokoro TTS inside its own
+Docker container and exposes MCP tools (join_meeting, speak_text,
+get_transcript, leave_meeting, ...). This module is the consent-first
+controller: it never joins without explicit host approval, announces
+Bobby as an AI assistant, only polls/saves transcript with transcription
+approval, answers only when addressed as "Bobby", and leaves on
+"Bobby leave".
+
+No meeting is joined by importing this module or running its tests.
+"""
+from __future__ import annotations
+
+import asyncio
+import json
+import re
+from dataclasses import dataclass, field
+from typing import Any, Protocol
+from urllib.parse import urlparse
+
+BOT_NAME = "Bobby (AI assistant)"
+ANNOUNCEMENT = (
+    "Hi, I am Bobby, an AI assistant invited by the host. "
+    "Say 'Bobby leave' anytime."
+)
+LEAVE_PHRASE = "bobby leave"
+_MEET_RE = re.compile(r"^/[a-z]{3}-[a-z]{4}-[a-z]{3}$")
+
+
+def validate_meet_url(url: str) -> str:
+    """Accept only a real Google Meet link; reject everything else."""
+    parsed = urlparse(url.strip())
+    if parsed.scheme != "https" or parsed.hostname != "meet.google.com":
+        raise ValueError("Only an https://meet.google.com/ link is accepted")
+    if not _MEET_RE.match(parsed.path):
+        raise ValueError("Meet link must look like https://meet.google.com/abc-defg-hij")
+    return f"https://meet.google.com{parsed.path}"
+
+
+class Transport(Protocol):
+    async def call_tool(self, name: str, arguments: dict[str, Any]) -> Any: ...
+
+
+class FastMCPTransport:
+    """Thin wrapper over fastmcp's Client (optional dependency).
+
+    Install with: pip install -r requirements-joinly.txt
+    The joinly MCP server has NO authentication: keep it bound to
+    127.0.0.1 only, never expose it to a network.
+    """
+
+    def __init__(self, url: str = "http://127.0.0.1:8000/mcp/"):
+        host = urlparse(url).hostname
+        if host not in {"127.0.0.1", "localhost", "::1"}:
+            raise ValueError("joinly MCP URL must be localhost (server has no auth)")
+        self.url = url
+        self._client = None
+
+    async def __aenter__(self):
+        try:
+            from fastmcp import Client
+        except ImportError as exc:
+            raise RuntimeError(
+                "fastmcp not installed. Run: pip install -r requirements-joinly.txt"
+            ) from exc
+        self._client = Client(self.url)
+        await self._client.__aenter__()
+        return self
+
+    async def __aexit__(self, *exc):
+        if self._client is not None:
+            await self._client.__aexit__(*exc)
+
+    async def call_tool(self, name: str, arguments: dict[str, Any]) -> Any:
+        result = await self._client.call_tool(name, arguments)
+        # fastmcp returns content blocks; normalise to text/JSON when possible.
+        data = getattr(result, "data", None)
+        if data is not None:
+            return data
+        texts = [getattr(b, "text", "") for b in getattr(result, "content", []) or []]
+        joined = "\n".join(t for t in texts if t)
+        try:
+            return json.loads(joined)
+        except (ValueError, TypeError):
+            return joined
+
+
+def parse_transcript(payload: Any) -> list[dict[str, str]]:
+    """Normalise joinly get_transcript output to [{speaker, text, key}]."""
+    if isinstance(payload, str):
+        try:
+            payload = json.loads(payload)
+        except ValueError:
+            return []
+    if isinstance(payload, dict):
+        # Real joinly Transcript = {"segments":[{text,start,end,speaker,role}]}
+        items = (payload.get("segments") or payload.get("transcript")
+                 or payload.get("utterances") or [])
+        if isinstance(items, dict):
+            items = items.get("segments") or []
+    elif isinstance(payload, list):
+        items = payload
+    else:
+        items = []
+    out = []
+    for i, item in enumerate(items):
+        if isinstance(item, str):
+            item = {"text": item}
+        if not isinstance(item, dict):
+            continue
+        text = str(item.get("text") or item.get("utterance") or "").strip()
+        if not text:
+            continue
+        speaker = str(item.get("speaker") or item.get("name") or "unknown")
+        role = str(item.get("role") or "")
+        stamp = str(item.get("start") or item.get("timestamp")
+                    or item.get("time") or i)
+        out.append({"speaker": speaker, "text": text, "role": role,
+                    "key": f"{stamp}|{speaker}|{text}"})
+    return out
+
+
+@dataclass
+class BobbyJoinlyBot:
+    transport: Transport
+    adapter: Any  # has .reply(context, text) -> str
+    host_approved: bool = False
+    transcription_approved: bool = False
+    poll_seconds: float = 1.0
+    voice_test: bool = False  # any speech -> voice reply, no wake word
+    debug: bool = True
+    joined: bool = False
+    saved_transcript: list[tuple[str, str]] = field(default_factory=list)
+    _seen: set[str] = field(default_factory=set)
+
+    async def join(self, meet_url: str) -> str:
+        if not self.host_approved:
+            raise PermissionError("Host consent needed before joining")
+        url = validate_meet_url(meet_url)
+        await self.transport.call_tool(
+            "join_meeting", {"meeting_url": url, "participant_name": BOT_NAME}
+        )
+        self.joined = True
+        # Voice only (Vishnu, 25 Dec 2026: no chat). Announce by
+        # TTS voice in the meeting; never send a chat message.
+        await self.transport.call_tool("speak_text", {"text": ANNOUNCEMENT})
+        return ANNOUNCEMENT
+
+    async def leave(self, say_goodbye: bool = True) -> None:
+        if not self.joined:
+            return
+        try:
+            if say_goodbye:
+                await self.transport.call_tool(
+                    "speak_text", {"text": "Leaving now. Thanks."}
+                )
+        finally:
+            await self.transport.call_tool("leave_meeting", {})
+            self.joined = False
+
+    async def poll_once(self) -> str | None:
+        """One transcript poll. Returns 'left', 'replied', or None.
+
+        Transcript is only fetched when transcription was approved;
+        without it there is no voice control (leave via Ctrl+C / host).
+        """
+        if not self.joined:
+            raise RuntimeError("Not joined")
+        if not self.transcription_approved:
+            return None
+        payload = await self.transport.call_tool("get_transcript", {})
+        entries = parse_transcript(payload)
+        if self.debug and entries:
+            print(f"[bobby-voice] transcript entries={len(entries)} "
+                  f"latest={entries[-1]['speaker']}: {entries[-1]['text']!r}",
+                  flush=True)
+        replied = False
+        for entry in entries:
+            if entry["key"] in self._seen:
+                continue
+            self._seen.add(entry["key"])
+            speaker, text = entry["speaker"], entry["text"]
+            if speaker.lower().startswith("bobby") or entry.get("role") == "assistant":
+                continue  # never react to our own speech
+            self.saved_transcript.append((speaker, text))
+            if self.debug:
+                print(f"[bobby-voice] heard {speaker}: {text!r}", flush=True)
+            lowered = text.lower()
+            if LEAVE_PHRASE in lowered:
+                await self.leave()
+                return "left"
+            if self.voice_test or "bobby" in lowered:
+                reply = self.adapter.reply(list(self.saved_transcript), text)
+                if self.debug:
+                    print(f"[bobby-voice] speak_text: {reply!r}", flush=True)
+                await self.transport.call_tool("speak_text", {"text": reply})
+                replied = True
+        return "replied" if replied else None
+
+    async def run(self, meet_url: str, max_polls: int | None = None) -> None:
+        await self.join(meet_url)
+        polls = 0
+        try:
+            while self.joined and (max_polls is None or polls < max_polls):
+                if await self.poll_once() == "left":
+                    return
+                polls += 1
+                await asyncio.sleep(self.poll_seconds)
+        finally:
+            await self.leave(say_goodbye=False)
