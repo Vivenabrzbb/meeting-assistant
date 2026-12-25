@@ -45,26 +45,20 @@ def parse_transcript(payload):
 
 
 async def _run(args, url):
-    from fastmcp import Client
-    async with Client(args.mcp_url) as client:
+    # Same transport as Meet: legacy handshake + canonical /mcp
+    # path. Direct fastmcp Client here caused the live SSE
+    # ConnectionClosedError with a FastMCP 4 client (25 Dec 2026).
+    from src.joinly_bot import FastMCPTransport
+    async with FastMCPTransport(args.mcp_url) as transport:
         async def call(name, arguments):
-            r = await client.call_tool(name, arguments)
-            data = getattr(r, "data", None)
-            if data is not None:
-                return data
-            texts = [getattr(b, "text", "") for b in getattr(r, "content", []) or []]
-            joined = "\n".join(t for t in texts if t)
-            try:
-                return json.loads(joined)
-            except ValueError:
-                return joined
+            return await transport.call_tool(name, arguments)
         join_args = {"meeting_url": url, "participant_name": BOT_NAME}
         if args.passcode:
             join_args["passcode"] = args.passcode
         print("Joining Zoom... admit 'Bobby (AI assistant)' from waiting room.")
         await call("join_meeting", join_args)
         await call("speak_text", {"text": ANNOUNCEMENT})
-        await call("send_chat_message", {"message": ANNOUNCEMENT})
+        # Voice only, no chat (Vishnu, 25 Dec 2026).
         seen = set()
         try:
             while args.transcription_approved:
@@ -92,7 +86,7 @@ def main(argv=None):
     p.add_argument("--passcode", default=None, help="Meeting passcode if not in link")
     p.add_argument("--host-approved", action="store_true")
     p.add_argument("--transcription-approved", action="store_true")
-    p.add_argument("--mcp-url", default="http://127.0.0.1:8000/mcp/")
+    p.add_argument("--mcp-url", default="http://127.0.0.1:8000/mcp")
     p.add_argument("--dry-run", action="store_true")
     args = p.parse_args(argv)
     if urlparse(args.mcp_url).hostname not in {"127.0.0.1", "localhost", "::1"}:
@@ -109,6 +103,11 @@ def main(argv=None):
         asyncio.run(_run(args, url))
     except KeyboardInterrupt:
         pass
+    except Exception as exc:
+        print(f"Could not connect to joinly: {type(exc).__name__}: {exc}")
+        print("Check: container running, then pip install -r requirements-joinly.txt")
+        print("Then paste this line plus: docker logs --tail 80 joinly-bobby")
+        return 1
     print("Bobby has left.")
     return 0
 

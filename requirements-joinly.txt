@@ -1,1 +1,3 @@
-fastmcp>=2.0
+# joinly server is FastMCP 2.x; FastMCP 4 client auto-probe
+# breaks against it (SSE ConnectionClosed). Stay on 2.x.
+fastmcp>=2.0,<3

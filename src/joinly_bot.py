@@ -45,6 +45,23 @@ class Transport(Protocol):
     async def call_tool(self, name: str, arguments: dict[str, Any]) -> Any: ...
 
 
+def make_fastmcp_client(client_cls, url):
+    """Client pinned to the legacy handshake joinly speaks.
+
+    joinly's server is FastMCP 2.x (handshake era). FastMCP 4
+    clients default to mode="auto" and probe server/discover
+    first; against the older joinly server that probe closes the
+    SSE stream (ConnectionClosedError: SSE stream ended without
+    a response, seen live 25 Dec 2026) before join_meeting.
+    mode="legacy" skips the probe. FastMCP 2.x clients have no
+    mode argument, so fall back to the plain constructor.
+    """
+    try:
+        return client_cls(url, mode="legacy")
+    except TypeError:
+        return client_cls(url)
+
+
 class FastMCPTransport:
     """Thin wrapper over fastmcp's Client (optional dependency).
 
@@ -53,11 +70,13 @@ class FastMCPTransport:
     127.0.0.1 only, never expose it to a network.
     """
 
-    def __init__(self, url: str = "http://127.0.0.1:8000/mcp/"):
+    def __init__(self, url: str = "http://127.0.0.1:8000/mcp"):
         host = urlparse(url).hostname
         if host not in {"127.0.0.1", "localhost", "::1"}:
             raise ValueError("joinly MCP URL must be localhost (server has no auth)")
-        self.url = url
+        # Canonical path: /mcp/ 307-redirects to /mcp and can drop
+        # the MCP session on older joinly/FastMCP servers.
+        self.url = url.rstrip("/")
         self._client = None
 
     async def __aenter__(self):
@@ -67,7 +86,7 @@ class FastMCPTransport:
             raise RuntimeError(
                 "fastmcp not installed. Run: pip install -r requirements-joinly.txt"
             ) from exc
-        self._client = Client(self.url)
+        self._client = make_fastmcp_client(Client, self.url)
         await self._client.__aenter__()
         return self
 

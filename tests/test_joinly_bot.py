@@ -2,7 +2,9 @@ import asyncio
 import unittest
 
 from src.adapters.base import EchoAdapter
-from src.joinly_bot import BobbyJoinlyBot, parse_transcript, validate_meet_url
+from src.joinly_bot import (BobbyJoinlyBot, FastMCPTransport,
+                            make_fastmcp_client, parse_transcript,
+                            validate_meet_url)
 
 MEET = "https://meet.google.com/abc-defg-hij"
 
@@ -195,3 +197,21 @@ class TestSnapshot(unittest.TestCase):
         self.assertEqual(asyncio.run(bot.poll_once()), "replied")
         speaks = [a["text"] for n, a in t.calls if n == "speak_text"]
         self.assertIn("could not take a screen snapshot", speaks[-1])
+
+
+class TestFastMCPClientCompat(unittest.TestCase):
+    def test_v4_client_pinned_legacy_no_trailing_slash(self):
+        seen = {}
+        class V4:
+            def __init__(self, url, mode=None):
+                seen.update(url=url, mode=mode)
+        make_fastmcp_client(V4, FastMCPTransport("http://127.0.0.1:8000/mcp/").url)
+        self.assertEqual(seen, {"url": "http://127.0.0.1:8000/mcp", "mode": "legacy"})
+
+    def test_v2_client_without_mode_arg(self):
+        seen = {}
+        class V2:
+            def __init__(self, url):
+                seen["url"] = url
+        make_fastmcp_client(V2, "http://127.0.0.1:8000/mcp")
+        self.assertEqual(seen["url"], "http://127.0.0.1:8000/mcp")
