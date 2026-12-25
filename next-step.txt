@@ -1,13 +1,26 @@
-Bobby voice test — git pull only, no zip
+Bobby voice fix — GitHub only, no zip
 
-cd C:\Users\vishn\Downloads\meeting-assistant\meeting-assistant-prototype
+FIRST TIME (old Downloads folder is zip, not git):
+cd C:\Users\vishn\Downloads
+git clone https://github.com/Vivenabrzbb/meeting-assistant.git
+cd meeting-assistant
+pip install -r requirements-joinly.txt
+
+AFTER THAT, every time:
+cd C:\Users\vishn\Downloads\meeting-assistant
 git pull
 
-Fresh Meet, host Open, stay in call. Bobby container joinly-bobby running (v5 signed in).
+Apply unmute fix inside Bobby container (once after pull):
+cd fix-joinly
+powershell -ExecutionPolicy Bypass -File .\apply-v5.ps1
+cd ..
 
+Fresh Meet, host Open, stay in call:
 python -m src.run_meet https://meet.google.com/cvr-jnhu-dro --host-approved --transcription-approved --brain echo --voice-test
 
-Admit Bobby. Talk normally, no wake word: "hello Bobby can you hear me"
-Watch PowerShell: [bobby-voice] heard ... then speak_text ...
-Bobby should voice-reply in Meet. Say "Bobby leave" to end.
-If heard line missing, paste PowerShell + docker logs --tail 80 joinly-bobby
+Swap fresh Meet link if needed. Admit Bobby.
+PowerShell must show: unmute_yourself -> Unmuted, speak_text result Finished speaking
+Docker logs must show: [joinly-v5] unmute clicked=True mic_on_verified=True
+Talk: "hello Bobby can you hear me" -> heard line -> voice reply.
+"Bobby leave" ends.
+If silent, paste PowerShell + docker logs --tail 80 joinly-bobby

@@ -60,6 +60,8 @@ class Page:
         if kind == "guest":
             self.kinds.update({"placeholder", "join", "mic_off", "cam_off"})
             self.text = "Join now"
+        elif kind == "mic_on":  # unmute click flips mic ON
+            self.kinds.discard("mic_on"); self.kinds.add("mic_off")
         elif kind == "join":
             if self.knock <= self.refuse_knocks:
                 self.kinds = {"body"}
@@ -73,7 +75,7 @@ class Page:
     def get_by_role(self, role, name=None):
         pat = name.pattern.lower() if name else ""
         if "continue as guest" in pat: return Loc(self, "guest")
-        if "turn off microphone" in pat: return Loc(self, "mic_off")
+        if "turn off mic" in pat: return Loc(self, "mic_off")
         if "turn off camera" in pat: return Loc(self, "cam_off")
         if "turn on mic" in pat: return Loc(self, "mic_on")
         if "turn (on|off) mic" in pat:

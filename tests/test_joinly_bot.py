@@ -50,9 +50,9 @@ class TestBot(unittest.TestCase):
     def test_join_announces_by_voice_only(self):
         t = FakeTransport()
         asyncio.run(make_bot(t).join(MEET))
-        self.assertEqual(t.names(), ["join_meeting", "speak_text"])
+        self.assertEqual(t.names(), ["join_meeting", "unmute_yourself", "speak_text"])
         self.assertEqual(t.calls[0][1]["participant_name"], "Bobby (AI assistant)")
-        self.assertIn("AI assistant", t.calls[1][1]["text"])
+        self.assertIn("AI assistant", t.calls[2][1]["text"])
 
     def test_leave_word_leaves(self):
         t = FakeTransport([{"speaker": "Vishnu", "text": "Bobby leave", "timestamp": "1"}])
@@ -113,3 +113,39 @@ class TestParse(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class TestSpeakRetry(unittest.TestCase):
+    def test_interrupted_speak_retries_once(self):
+        class T(FakeTransport):
+            def __init__(self):
+                super().__init__(); self.n=0
+            async def call_tool(self, name, arguments):
+                self.calls.append((name, arguments))
+                if name=="speak_text":
+                    self.n+=1
+                    return "Interrupted by detected speech. Spoken until now: \"...\"" if self.n==1 else "Finished speaking."
+                return "Unmuted yourself."
+        t=T(); bot=make_bot(t); bot.joined=True
+        import src.joinly_bot as jb
+        orig=jb.asyncio.sleep
+        async def nosleep(_): pass
+        jb.asyncio.sleep=nosleep
+        try:
+            r=asyncio.run(bot.speak("hello bro"))
+        finally:
+            jb.asyncio.sleep=orig
+        self.assertEqual(r, "Finished speaking.")
+        self.assertEqual(t.names().count("speak_text"), 2)
+        self.assertEqual(t.names().count("unmute_yourself"), 2)
+
+    def test_compact_growth_no_duplicate_reply(self):
+        t=FakeTransport()
+        bot=make_bot(t, voice_test=True)
+        asyncio.run(bot.join(MEET))
+        t.transcript=[{"speaker":"Vishnu","text":"hello","start":1.0,"role":"participant"}]
+        # FakeTransport wraps as {"transcript": [...]}
+        self.assertEqual(asyncio.run(bot.poll_once()), "replied")
+        self.assertIsNone(asyncio.run(bot.poll_once()))
+        t.transcript=[{"speaker":"Vishnu","text":"hello again bro","start":1.0,"role":"participant"}]
+        self.assertEqual(asyncio.run(bot.poll_once()), "replied")

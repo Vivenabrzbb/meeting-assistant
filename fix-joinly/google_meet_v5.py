@@ -202,9 +202,9 @@ class GoogleMeetBrowserPlatformController(BaseBrowserPlatformController):
 
         await self._setup_active_speaker_observer(page)
         # Voice ON: unmute virtual mic so TTS speak_text is heard.
-        with contextlib.suppress(Exception):
-            await self.unmute(page)
-            print("[joinly-v5] mic unmuted for voice", flush=True)
+        # Verified, not silent-suppressed: muted Meet = TTS into
+        # virtual mic nobody hears (25 Dec silent Bobby).
+        await self.unmute(page)
 
     async def _check_joined(self, page: Page, timeout: float = 5) -> bool:
         locators = [
@@ -231,10 +231,29 @@ class GoogleMeetBrowserPlatformController(BaseBrowserPlatformController):
         await page.wait_for_timeout(500)
 
     async def mute(self, page: Page) -> None:
+        await self._dismiss(page)
         await self._click_button(page, r"^turn off mic", timeout=2500)
 
     async def unmute(self, page: Page) -> None:
-        await self._click_button(page, r"^turn on mic", timeout=2500)
+        await self._dismiss(page)
+        # Already unmuted?
+        if await page.get_by_role(
+            "button", name=re.compile(r"^turn off mic", re.IGNORECASE)
+        ).count():
+            print("[joinly-v5] mic already ON (verified)", flush=True)
+            return
+        clicked = await self._click_button(
+            page, r"^turn on mic", timeout=4000)
+        await page.wait_for_timeout(800)
+        on = bool(await page.get_by_role(
+            "button", name=re.compile(r"^turn off mic", re.IGNORECASE)
+        ).count())
+        print(f"[joinly-v5] unmute clicked={clicked} mic_on_verified={on}",
+              flush=True)
+        if not on:
+            raise RuntimeError(
+                "Unmute failed: Meet mic still OFF, TTS would be silent. "
+                "Check mic permission / dialog in Bobby browser.")
 
     async def send_chat_message(self, page: Page, message: str) -> None:
         # Voice-only build: chat intentionally not used.

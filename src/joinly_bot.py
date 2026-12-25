@@ -88,6 +88,10 @@ class FastMCPTransport:
 
 def parse_transcript(payload: Any) -> list[dict[str, str]]:
     """Normalise joinly get_transcript output to [{speaker, text, key}]."""
+    if hasattr(payload, "model_dump"):
+        payload = payload.model_dump()
+    elif hasattr(payload, "segments"):
+        payload = {"segments": payload.segments}
     if isinstance(payload, str):
         try:
             payload = json.loads(payload)
@@ -105,6 +109,11 @@ def parse_transcript(payload: Any) -> list[dict[str, str]]:
         items = []
     out = []
     for i, item in enumerate(items):
+        if hasattr(item, "model_dump"):
+            item = item.model_dump()
+        elif not isinstance(item, (str, dict)) and hasattr(item, "text"):
+            item = {"text": item.text, "speaker": getattr(item, "speaker", None),
+                    "role": getattr(item, "role", ""), "start": getattr(item, "start", i)}
         if isinstance(item, str):
             item = {"text": item}
         if not isinstance(item, dict):
@@ -132,7 +141,7 @@ class BobbyJoinlyBot:
     debug: bool = True
     joined: bool = False
     saved_transcript: list[tuple[str, str]] = field(default_factory=list)
-    _seen: set[str] = field(default_factory=set)
+    _seen: dict[str, str] = field(default_factory=dict)
 
     async def join(self, meet_url: str) -> str:
         if not self.host_approved:
@@ -144,17 +153,45 @@ class BobbyJoinlyBot:
         self.joined = True
         # Voice only (Vishnu, 25 Dec 2026: no chat). Announce by
         # TTS voice in the meeting; never send a chat message.
-        await self.transport.call_tool("speak_text", {"text": ANNOUNCEMENT})
+        await self.speak(ANNOUNCEMENT)
         return ANNOUNCEMENT
+
+    async def speak(self, text: str) -> str:
+        """Unmute first, speak, retry once if VAD interrupted TTS.
+
+        Upstream joinly: speak_text plays TTS into virtual mic but
+        does NOT unmute Meet; prejoin mic-off (v5) = silent TTS.
+        Speech controller also aborts if VAD hears speech
+        (no_speech_event cleared) and server returns the
+        interruption text instead of "Finished speaking." —
+        controller used to ignore that result, so reply vanished.
+        """
+        result = ""
+        for attempt in (1, 2):
+            try:
+                un = await self.transport.call_tool("unmute_yourself", {})
+                if self.debug:
+                    print(f"[bobby-voice] unmute_yourself -> {un!r}", flush=True)
+            except Exception as exc:  # older server without tool
+                if self.debug:
+                    print(f"[bobby-voice] unmute_yourself failed: {exc}", flush=True)
+            result = str(await self.transport.call_tool(
+                "speak_text", {"text": text}))
+            if self.debug:
+                print(f"[bobby-voice] speak_text result={result!r}", flush=True)
+            if "interrupted" not in result.lower() or attempt == 2:
+                return result
+            if self.debug:
+                print("[bobby-voice] speak interrupted, retrying once", flush=True)
+            await asyncio.sleep(1.5)
+        return result
 
     async def leave(self, say_goodbye: bool = True) -> None:
         if not self.joined:
             return
         try:
             if say_goodbye:
-                await self.transport.call_tool(
-                    "speak_text", {"text": "Leaving now. Thanks."}
-                )
+                await self.speak("Leaving now. Thanks.")
         finally:
             await self.transport.call_tool("leave_meeting", {})
             self.joined = False
@@ -177,10 +214,17 @@ class BobbyJoinlyBot:
                   flush=True)
         replied = False
         for entry in entries:
-            if entry["key"] in self._seen:
+            # get_transcript compact() merges segments: same start,
+            # text grows. Dedupe on start|speaker, process suffix.
+            base = entry["key"].rsplit("|", 1)[0]
+            prev = self._seen.get(base, "")
+            if entry["text"] == prev:
                 continue
-            self._seen.add(entry["key"])
-            speaker, text = entry["speaker"], entry["text"]
+            self._seen[base] = entry["text"]
+            speaker = entry["speaker"]
+            text = entry["text"][len(prev):].strip() if prev and entry["text"].startswith(prev) else entry["text"]
+            if not text:
+                continue
             if speaker.lower().startswith("bobby") or entry.get("role") == "assistant":
                 continue  # never react to our own speech
             self.saved_transcript.append((speaker, text))
@@ -194,7 +238,7 @@ class BobbyJoinlyBot:
                 reply = self.adapter.reply(list(self.saved_transcript), text)
                 if self.debug:
                     print(f"[bobby-voice] speak_text: {reply!r}", flush=True)
-                await self.transport.call_tool("speak_text", {"text": reply})
+                await self.speak(reply)
                 replied = True
         return "replied" if replied else None
 
