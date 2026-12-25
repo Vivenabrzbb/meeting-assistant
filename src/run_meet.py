@@ -24,6 +24,8 @@ def main(argv=None):
     p.add_argument("--save-transcript", metavar="PATH",
                    help="Save transcript JSON here (requires --transcription-approved)")
     p.add_argument("--brain", choices=sorted(BRAINS), default="echo")
+    p.add_argument("--snapshot-approved", action="store_true",
+                   help="Approve one screen snapshot when you say 'Bobby, look' (not stored)")
     p.add_argument("--voice-test", action="store_true",
                    help="Any speech triggers voice reply (no wake word), log transcript")
     p.add_argument("--mcp-url", default="http://127.0.0.1:8000/mcp/")
@@ -36,7 +38,7 @@ def main(argv=None):
     if args.dry_run:
         print(f"DRY RUN: would join {url} as {BOT_NAME!r} via {args.mcp_url}")
         print(f"Announcement: {ANNOUNCEMENT}")
-        print(f"Brain: {args.brain}; transcription approved: {args.transcription_approved}")
+        print(f"Brain: {args.brain}; transcription approved: {args.transcription_approved}; snapshot approved: {args.snapshot_approved}")
         print("Host must admit Bobby from the lobby. Nothing was joined.")
         return 0
     if not args.host_approved:
@@ -50,6 +52,7 @@ def main(argv=None):
                 host_approved=True,
                 transcription_approved=args.transcription_approved,
                 voice_test=args.voice_test,
+                snapshot_approved=args.snapshot_approved,
             )
             print("Joining... admit 'Bobby (AI assistant)' from the lobby.")
             print("Voice-test ON: any speech -> Bobby voice reply. Talk normally."

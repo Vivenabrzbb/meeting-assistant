@@ -25,6 +25,9 @@ ANNOUNCEMENT = (
     "Say 'Bobby leave' anytime."
 )
 LEAVE_PHRASE = "bobby leave"
+LOOK_PHRASES = ("bobby look", "look at this", "look at my screen",
+                "see my screen", "check my screen", "what do you see")
+SNAPSHOT_ANNOUNCE = "Looking at your screen now."
 _MEET_RE = re.compile(r"^/[a-z]{3}-[a-z]{4}-[a-z]{3}$")
 
 
@@ -138,6 +141,7 @@ class BobbyJoinlyBot:
     transcription_approved: bool = False
     poll_seconds: float = 1.0
     voice_test: bool = False  # any speech -> voice reply, no wake word
+    snapshot_approved: bool = False  # separate consent for screen snapshot
     debug: bool = True
     joined: bool = False
     saved_transcript: list[tuple[str, str]] = field(default_factory=list)
@@ -196,6 +200,38 @@ class BobbyJoinlyBot:
             await self.transport.call_tool("leave_meeting", {})
             self.joined = False
 
+    async def look(self, text: str) -> str:
+        """Take ONE screen snapshot on explicit ask; never store it.
+
+        Announces before capture. Image is passed to the brain adapter
+        in memory only (reply_with_image); nothing is written to disk
+        or saved_transcript. Without snapshot consent, or if the brain
+        cannot see images, says so honestly by voice.
+        """
+        if not self.snapshot_approved:
+            msg = ("I need your snapshot approval first. Restart me "
+                   "with snapshot approval, then ask again.")
+            await self.speak(msg)
+            return msg
+        await self.speak(SNAPSHOT_ANNOUNCE)
+        try:
+            image = await self.transport.call_tool("get_video_snapshot", {})
+        except Exception as exc:
+            if self.debug:
+                print(f"[bobby-voice] get_video_snapshot failed: {exc}", flush=True)
+            msg = "I could not take a screen snapshot just now."
+            await self.speak(msg)
+            return msg
+        reply_with_image = getattr(self.adapter, "reply_with_image", None)
+        if reply_with_image is None:
+            msg = ("I took the snapshot, but this brain cannot see "
+                   "images yet, so I cannot answer from your screen.")
+            await self.speak(msg)
+            return msg
+        reply = reply_with_image(list(self.saved_transcript), text, image)
+        await self.speak(reply)
+        return reply
+
     async def poll_once(self) -> str | None:
         """One transcript poll. Returns 'left', 'replied', or None.
 
@@ -230,11 +266,16 @@ class BobbyJoinlyBot:
             self.saved_transcript.append((speaker, text))
             if self.debug:
                 print(f"[bobby-voice] heard {speaker}: {text!r}", flush=True)
-            lowered = text.lower()
+            lowered = re.sub(r"[^a-z0-9 ]", " ", text.lower())
+            lowered = re.sub(r"\s+", " ", lowered).strip()
             if LEAVE_PHRASE in lowered:
                 await self.leave()
                 return "left"
-            if self.voice_test or "bobby" in lowered:
+            if ("bobby" in lowered or self.voice_test) and any(
+                    phrase in lowered for phrase in LOOK_PHRASES):
+                await self.look(text)
+                replied = True
+            elif self.voice_test or "bobby" in lowered:
                 reply = self.adapter.reply(list(self.saved_transcript), text)
                 if self.debug:
                     print(f"[bobby-voice] speak_text: {reply!r}", flush=True)

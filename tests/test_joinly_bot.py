@@ -149,3 +149,49 @@ class TestSpeakRetry(unittest.TestCase):
         self.assertIsNone(asyncio.run(bot.poll_once()))
         t.transcript=[{"speaker":"Vishnu","text":"hello again bro","start":1.0,"role":"participant"}]
         self.assertEqual(asyncio.run(bot.poll_once()), "replied")
+
+
+class TestSnapshot(unittest.TestCase):
+    def _bot(self, transcript_text, **kw):
+        t = FakeTransport([{"speaker": "Vishnu", "text": transcript_text,
+                            "timestamp": "1"}])
+        orig = t.call_tool
+        async def call(name, args):
+            if name == "get_video_snapshot":
+                t.calls.append((name, args)); return "DUMMY-BASE64"
+            return await orig(name, args)
+        t.call_tool = call
+        bot = make_bot(t, **kw)
+        asyncio.run(bot.join(MEET))
+        return t, bot
+
+    def test_look_approved_snapshots_announces_no_store(self):
+        t, bot = self._bot("Bobby, look at this", snapshot_approved=True)
+        self.assertEqual(asyncio.run(bot.poll_once()), "replied")
+        self.assertIn("get_video_snapshot", t.names())
+        speaks = [a["text"] for n, a in t.calls if n == "speak_text"]
+        self.assertIn("Looking at your screen now.", speaks)
+        self.assertIn("demo brain cannot see", speaks[-1])
+        # image never stored in transcript
+        self.assertNotIn("DUMMY-BASE64", str(bot.saved_transcript))
+
+    def test_look_without_approval_no_snapshot(self):
+        t, bot = self._bot("Bobby, look at my screen")
+        self.assertEqual(asyncio.run(bot.poll_once()), "replied")
+        self.assertNotIn("get_video_snapshot", t.names())
+        speaks = [a["text"] for n, a in t.calls if n == "speak_text"]
+        self.assertIn("snapshot approval", speaks[-1])
+
+    def test_snapshot_failure_honest(self):
+        t, bot = self._bot("Bobby, look", snapshot_approved=True)
+        async def boom(name, args):
+            t.calls.append((name, args))
+            if name == "get_video_snapshot":
+                raise RuntimeError("no share")
+            if name == "get_transcript":
+                return {"transcript": t.transcript}
+            return {"status": "ok"}
+        t.call_tool = boom
+        self.assertEqual(asyncio.run(bot.poll_once()), "replied")
+        speaks = [a["text"] for n, a in t.calls if n == "speak_text"]
+        self.assertIn("could not take a screen snapshot", speaks[-1])
