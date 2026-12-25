@@ -22,7 +22,7 @@ class BrowserSession:
 Upstream joinly creates a TemporaryDirectory profile and deletes it on
 exit, so Google sign-in can never stick. v5: if BOBBY_PROFILE_DIR is
 set (Docker volume /profile), reuse it and never delete it. One-time
-sign-in is done by Vishnu himself via local noVNC (signin.ps1);
+sign-in is done by Vishnu himself via local sign-in viewer (signin.ps1);
 no password ever goes through chat or this code.
 """
 

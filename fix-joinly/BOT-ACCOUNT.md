@@ -14,16 +14,16 @@ removal/recreate. Delete volume only if Bobby account changes:
 `docker volume rm bobby-profile` (sign-in lost, redo signin).
 
 ## One-time sign-in (Vishnu himself, no password in chat)
-Container has Xvfb + x11vnc built in. `signin.ps1` installs
-noVNC/websockify in container (root, one time), starts
-`signin.sh`: Chromium `--user-data-dir=/profile` on Google
-sign-in page, served only on laptop localhost
-`http://127.0.0.1:6080/vnc.html`. Vishnu clicks Connect,
+No noVNC (apt install silently failed 25 Dec, nothing listened
+on 6080, 'fail to connect'). `signin_server.py` uses stdlib +
+Playwright already in container: persistent Chromium on /profile,
+screenshot viewer served only on laptop localhost
+`http://127.0.0.1:6080/`. Vishnu clicks picture, types,
 creates/signs in a **dedicated Bobby Google account himself**
 — never his main Vishnu account, password never in chat/code/
-logs. Press Enter in PowerShell after: sign-in browser closed
-cleanly, joinly restarted, profile saved in volume.
-Fallback if noVNC install fails: VNC viewer to 127.0.0.1:5900.
+logs. signin.ps1 waits for /health before opening page, shows
+logs if viewer never starts. Press Enter after: clean shutdown,
+joinly restarted, profile saved in volume.
 Google may ask phone verification for new account, or later
 lock a bot-like account — that risk stays.
 
@@ -38,7 +38,7 @@ lock a bot-like account — that risk stays.
 Mock tests `test_v5.py` ALL PASS: signed-in clean join AV-off
 then voice unmute; not-signed-in honest fail; CantJoin once
 then joined knock 2; CantJoin x2 fail; refusal text.
-Not live-tested. Sign-in/noVNC path not live-tested either.
+Not live-tested. Sign-in viewer path mock-tested only.
 
 ## Exact steps (paste, do not read aloud)
 1. Extract new fix-joinly.zip, PowerShell in inner fix-joinly:
@@ -46,7 +46,7 @@ Not live-tested. Sign-in/noVNC path not live-tested either.
     powershell -ExecutionPolicy Bypass -File .\apply-v5.ps1
     powershell -ExecutionPolicy Bypass -File .\signin.ps1
 
-2. Browser opens http://127.0.0.1:6080/vnc.html — Connect,
+2. Browser opens http://127.0.0.1:6080/ — click picture, type,
    create/sign in dedicated Bobby account yourself, then
    press Enter in PowerShell when done.
 3. Fresh Meet, host in call, access Open. Invite Bobby account
@@ -64,5 +64,5 @@ Not live-tested. Sign-in/noVNC path not live-tested either.
 - Signed-in dedicated account, fresh Meet, host Open: ~75-85%
   voice join (vendors call signed-in dependable route).
 - Risks: new-account phone verification, Google locking
-  bot-like account, noVNC install failing (VNC fallback),
+  bot-like account, sign-in viewer failing (logs shown),
   Meet still refusing automation. No chat fallback.

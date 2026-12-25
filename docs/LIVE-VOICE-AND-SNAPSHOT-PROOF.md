@@ -23,9 +23,10 @@ powershell -ExecutionPolicy Bypass -File .\apply-v5.ps1
 powershell -ExecutionPolicy Bypass -File .\signin.ps1
 ```
 
-Sign in the dedicated Bobby account yourself in the noVNC page that
-opens (http://127.0.0.1:6080/vnc.html), press Enter in PowerShell
-after. Never your main account, password never in chat.
+Sign in the dedicated Bobby account yourself in the local viewer
+page that opens (http://127.0.0.1:6080/ - click picture, then type;
+no noVNC any more), press Enter in PowerShell after. Never your
+main account, password never in chat.
 
 Fresh Meet, you host, access Open, stay in call. Then:
 

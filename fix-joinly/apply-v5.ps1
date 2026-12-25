@@ -25,6 +25,7 @@ $base = "/app/.venv/lib/python3.12/site-packages/joinly/providers/browser"
 docker cp google_meet_v5.py "joinly-bobby:$base/platforms/google_meet.py"
 docker cp browser_session_v5.py "joinly-bobby:$base/browser_session.py"
 docker cp signin.sh "joinly-bobby:/tmp/signin.sh"
+docker cp signin_server.py "joinly-bobby:/tmp/signin_server.py"
 docker restart joinly-bobby
 Start-Sleep -Seconds 8
 docker logs --tail 20 joinly-bobby

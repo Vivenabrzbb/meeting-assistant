@@ -4,7 +4,7 @@ Guest knocks from laptop Docker Chromium were refused 4/4
 (CantJoinCall) with host Open, while cloud guest joined.
 Vishnu chose dedicated bot account route 25 Dec 2026.
 Profile persists in Docker volume (browser_session_v5.py);
-one-time sign-in by Vishnu himself via local noVNC, no
+one-time sign-in by Vishnu himself via local sign-in viewer, no
 password in chat/code. This controller refuses guest flow:
 if Continue as guest / Sign in shows, profile is not signed
 in — fail honestly, tell him run signin.ps1. No chat sent;
