@@ -200,9 +200,51 @@ class TestSnapshot(unittest.TestCase):
 
 
 class TestMcpHttpTransport(unittest.TestCase):
-    def test_canonical_url_no_trailing_slash(self):
+    def test_mcp_url_keeps_trailing_slash(self):
+        # joinly serves /mcp/ ; /mcp 307-redirects and urllib will
+        # not follow a POST redirect (live failure 25 Dec 2026).
+        self.assertEqual(McpHttpTransport("http://127.0.0.1:8000/mcp").url,
+                         "http://127.0.0.1:8000/mcp/")
         self.assertEqual(McpHttpTransport("http://127.0.0.1:8000/mcp/").url,
-                         "http://127.0.0.1:8000/mcp")
+                         "http://127.0.0.1:8000/mcp/")
+        self.assertEqual(McpHttpTransport().url,
+                         "http://127.0.0.1:8000/mcp/")
+    def test_post_follows_307_redirect(self):
+        import http.server, json, threading
+        seen = []
+        class H(http.server.BaseHTTPRequestHandler):
+            def log_message(self, *a):
+                pass
+            def do_POST(self):
+                body = self.rfile.read(int(self.headers["Content-Length"]))
+                seen.append((self.path, body))
+                if self.path == "/old":
+                    self.send_response(307)
+                    self.send_header("Location", "/mcp/")
+                    self.end_headers()
+                else:
+                    data = json.dumps(
+                        {"jsonrpc": "2.0", "id": 1,
+                         "result": {"ok": True}}).encode()
+                    self.send_response(200)
+                    self.send_header("Content-Type", "application/json")
+                    self.send_header("mcp-session-id", "s1")
+                    self.end_headers()
+                    self.wfile.write(data)
+        srv = http.server.HTTPServer(("127.0.0.1", 0), H)
+        threading.Thread(target=srv.serve_forever, daemon=True).start()
+        try:
+            t = McpHttpTransport(
+                f"http://127.0.0.1:{srv.server_port}/old")
+            out = t._post({"jsonrpc": "2.0", "id": 1,
+                           "method": "initialize", "params": {}}, 5)
+            self.assertIn('"ok": true', out)
+            self.assertEqual([p for p, _ in seen], ["/old", "/mcp/"])
+            self.assertEqual(seen[0][1], seen[1][1])  # body preserved
+            self.assertTrue(t.url.endswith("/mcp/"))
+            self.assertEqual(t._session_id, "s1")
+        finally:
+            srv.shutdown()
     def test_localhost_only(self):
         with self.assertRaises(ValueError):
             McpHttpTransport("http://example.com:8000/mcp")

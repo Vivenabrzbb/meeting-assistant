@@ -28,7 +28,7 @@ def main(argv=None):
                    help="Approve one screen snapshot when you say 'Bobby, look' (not stored)")
     p.add_argument("--voice-test", action="store_true",
                    help="Any speech triggers voice reply (no wake word), log transcript")
-    p.add_argument("--mcp-url", default="http://127.0.0.1:8000/mcp")
+    p.add_argument("--mcp-url", default="http://127.0.0.1:8000/mcp/")
     p.add_argument("--dry-run", action="store_true", help="Print the plan, join nothing")
     args = p.parse_args(argv)
 

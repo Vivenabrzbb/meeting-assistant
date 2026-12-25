@@ -19,7 +19,7 @@ import urllib.error
 import urllib.request
 from dataclasses import dataclass, field
 from typing import Any, Protocol
-from urllib.parse import urlparse
+from urllib.parse import urljoin, urlparse, urlunparse
 
 BOT_NAME = "Bobby (AI assistant)"
 ANNOUNCEMENT = (
@@ -82,11 +82,17 @@ class McpHttpTransport:
     The joinly MCP server has NO authentication: localhost only.
     """
 
-    def __init__(self, url: str = "http://127.0.0.1:8000/mcp"):
+    def __init__(self, url: str = "http://127.0.0.1:8000/mcp/"):
         host = urlparse(url).hostname
         if host not in {"127.0.0.1", "localhost", "::1"}:
             raise ValueError("joinly MCP URL must be localhost (server has no auth)")
-        self.url = url.rstrip("/")
+        # joinly serves MCP at /mcp/ (trailing slash). Posting to
+        # /mcp gets a 307 redirect, and urllib will not follow a
+        # POST redirect -- live failure 25 Dec 2026. Keep the slash.
+        parts = urlparse(url)
+        if parts.path == "/mcp":
+            parts = parts._replace(path="/mcp/")
+        self.url = urlunparse(parts)
         self._session_id = None
         self._next_id = 0
 
@@ -97,26 +103,40 @@ class McpHttpTransport:
         }
         if self._session_id:
             headers["mcp-session-id"] = self._session_id
-        req = urllib.request.Request(
-            self.url, data=json.dumps(payload).encode(),
-            headers=headers, method="POST")
-        try:
-            # Localhost only: never route through a proxy env.
-            opener = urllib.request.build_opener(
-                urllib.request.ProxyHandler({}))
-            with opener.open(req, timeout=timeout) as resp:
-                sid = resp.headers.get("mcp-session-id")
-                if sid:
-                    self._session_id = sid
-                return resp.read().decode("utf-8", "replace")
-        except urllib.error.HTTPError as exc:
-            detail = exc.read().decode("utf-8", "replace")[:500]
-            raise RuntimeError(
-                f"joinly MCP HTTP {exc.code}: {detail}") from exc
-        except urllib.error.URLError as exc:
-            raise RuntimeError(
-                f"cannot reach joinly at {self.url} ({exc.reason}); "
-                "is the joinly-bobby container running?") from exc
+        body = json.dumps(payload).encode()
+        # Localhost only: never route through a proxy env.
+        opener = urllib.request.build_opener(
+            urllib.request.ProxyHandler({}))
+        for _ in range(4):
+            req = urllib.request.Request(
+                self.url, data=body, headers=headers, method="POST")
+            try:
+                with opener.open(req, timeout=timeout) as resp:
+                    sid = resp.headers.get("mcp-session-id")
+                    if sid:
+                        self._session_id = sid
+                    return resp.read().decode("utf-8", "replace")
+            except urllib.error.HTTPError as exc:
+                # 307/308 keep method+body; urllib refuses to follow
+                # them for POST, so re-POST to Location ourselves.
+                location = exc.headers.get("Location") if exc.headers else None
+                if exc.code in (307, 308) and location:
+                    target = urljoin(self.url, location)
+                    if urlparse(target).hostname not in {
+                            "127.0.0.1", "localhost", "::1"}:
+                        raise RuntimeError(
+                            "joinly MCP redirect left localhost: "
+                            + target) from exc
+                    self.url = target
+                    continue
+                detail = exc.read().decode("utf-8", "replace")[:500]
+                raise RuntimeError(
+                    f"joinly MCP HTTP {exc.code}: {detail}") from exc
+            except urllib.error.URLError as exc:
+                raise RuntimeError(
+                    f"cannot reach joinly at {self.url} ({exc.reason}); "
+                    "is the joinly-bobby container running?") from exc
+        raise RuntimeError("joinly MCP redirect loop at " + self.url)
 
     async def _rpc(self, method, params, timeout=30):
         self._next_id += 1

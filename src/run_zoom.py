@@ -86,7 +86,7 @@ def main(argv=None):
     p.add_argument("--passcode", default=None, help="Meeting passcode if not in link")
     p.add_argument("--host-approved", action="store_true")
     p.add_argument("--transcription-approved", action="store_true")
-    p.add_argument("--mcp-url", default="http://127.0.0.1:8000/mcp")
+    p.add_argument("--mcp-url", default="http://127.0.0.1:8000/mcp/")
     p.add_argument("--dry-run", action="store_true")
     args = p.parse_args(argv)
     if urlparse(args.mcp_url).hostname not in {"127.0.0.1", "localhost", "::1"}:
